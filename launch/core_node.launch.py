@@ -94,13 +94,6 @@ def generate_launch_description():
         output='screen',
     )
 
-    launch_rqt = Node(
-        package='rqt_gui',
-        executable='rqt_gui',
-        arguments=['--perspective-file',PathJoinSubstitution([FindPackageShare('final_project'), 'robot.perspective']),],
-        output='screen'
-    )
-
     return LaunchDescription([
         marker_size_arg,
 
@@ -110,5 +103,4 @@ def generate_launch_description():
         launch_manipulator,
         launch_llm,
         core_node,
-        launch_rqt,
     ])

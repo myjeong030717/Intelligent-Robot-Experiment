@@ -20,43 +20,32 @@ class Core(Node):
             automatically_declare_parameters_from_overrides=True
         )
 
-        # 초기 위치 설정 서비스 클라이언트
         self.initial_pose_client = self.create_client(
             Trigger,
             '/set_initial_pose'
         )
-
-        # ArUco 마커 목표 ID 퍼블리셔
         self.target_marker_pub = self.create_publisher(
             Int32,
             '/target_marker_id',
             10
         )
-
-        # 매니퓰레이터 제어 명령 퍼블리셔
         self.manipulator_pub = self.create_publisher(
             String,
             '/manipulator_control',
             10
         )
-
-        # LLM 시나리오 명령 수신 서브스크라이버
         self.scenario_sub = self.create_subscription(
             String,
             '/scenario_selection',
             self.scenario_callback,
             10
         )
-
-        # 파킹 완료 신호 서브스크라이버
         self.is_parking_completed_sub = self.create_subscription(
             Bool,
             '/is_parking_completed',
             self.parking_callback,
             10
         )
-
-        # 매니퓰레이터 작업 완료 신호 서브스크라이버
         self.is_manipulator_completed_sub = self.create_subscription(
             Bool,
             '/is_manipulator_completed',
@@ -68,14 +57,26 @@ class Core(Node):
         self.scenario_running = False
         self.parking_event = threading.Event()
         self.manipulator_event = threading.Event()
+        self.go_c_event = threading.Event()
+        self.waiting_for_c = False
         self.backup_client = ActionClient(self, BackUp, '/backup')
+        self.nav_action_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
 
     def scenario_callback(self, msg: String):
+        scenario, sep, _ = msg.data.strip().partition(':')
+
+        if scenario == 'go_c':
+            if self.waiting_for_c:
+                self.get_logger().info('C-zone command received. Proceeding to C.')
+                self.go_c_event.set()
+            else:
+                self.get_logger().info('Not waiting for C-zone command yet.')
+            return
+
         if self.scenario_running:
             self.get_logger().info('A scenario is already running.')
             return
 
-        scenario, sep, _ = msg.data.strip().partition(':')
         self.selected_scenario = scenario
 
         if self.selected_scenario == 'room1':
@@ -120,7 +121,6 @@ class Core(Node):
 
     def list_to_pose_stamped(self, pose_list: list) -> PoseStamped:
         pose_msg = PoseStamped()
-        pose_msg.header.stamp = self.get_clock().now().to_msg()
         pose_msg.header.frame_id = 'map'
         pose_msg.pose.position.x = pose_list[0]
         pose_msg.pose.position.y = pose_list[1]
@@ -130,6 +130,45 @@ class Core(Node):
         pose_msg.pose.orientation.z = pose_list[5]
         pose_msg.pose.orientation.w = pose_list[6]
         return pose_msg
+
+    def navigate_to_pose(self, pose_list: list, label: str, max_attempts: int = 3) -> bool:
+        if not self.nav_action_client.wait_for_server(timeout_sec=10.0):
+            self.get_logger().error('Navigation action server not available!')
+            return False
+
+        for attempt in range(1, max_attempts + 1):
+            self.get_logger().info(f'Sending navigation goal to {label} (try {attempt}/{max_attempts})')
+            goal_msg = NavigateToPose.Goal()
+            goal_msg.pose = self.list_to_pose_stamped(pose_list)
+
+            send_future = self.nav_action_client.send_goal_async(goal_msg)
+            while rclpy.ok() and not send_future.done():
+                time.sleep(0.1)
+            if not rclpy.ok():
+                return False
+
+            goal_handle = send_future.result()
+            if not goal_handle or not goal_handle.accepted:
+                self.get_logger().warn(f'Navigation goal to {label} rejected; retrying...')
+                time.sleep(1.0)
+                continue
+
+            result_future = goal_handle.get_result_async()
+            while rclpy.ok() and not result_future.done():
+                time.sleep(0.1)
+            if not rclpy.ok():
+                return False
+
+            result = result_future.result()
+            if result and result.status == GoalStatus.STATUS_SUCCEEDED:
+                self.get_logger().info(f'Navigation to {label} completed.')
+                return True
+
+            self.get_logger().warn(f'Navigation to {label} failed (try {attempt}); retrying...')
+            time.sleep(1.0)
+
+        self.get_logger().error(f'Navigation to {label} failed after {max_attempts} attempts!')
+        return False
 
     def safe_backup(self):
         def wait_future(future, timeout):
@@ -144,8 +183,8 @@ class Core(Node):
             raise RuntimeError('Backup server unavailable')
 
         goal = BackUp.Goal()
-        goal.target.x = -0.20
-        goal.speed = 0.06
+        goal.target.x = -0.40
+        goal.speed = 0.10
         goal.time_allowance.sec = 12
 
         self.get_logger().info('Starting safe backup.')
@@ -195,40 +234,12 @@ class Core(Node):
             self.get_logger().error('Failed to set initial pose.')
             self.scenario_running = False
             return
+        time.sleep(1.0)
 
-        # 2. A 지점 이동 (Nav2)
-        self.get_logger().info('Sending navigation goal to A.')
-        nav_action_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
-
-        goal_msg = NavigateToPose.Goal()
-        goal_msg.pose = self.list_to_pose_stamped(goal_pose_list)
-
-        if not nav_action_client.wait_for_server(timeout_sec=10.0):
-            self.get_logger().error('Navigation action server not available!')
+        # 2. A 지점 이동 (Nav2, 자동 재시도)
+        if not self.navigate_to_pose(goal_pose_list, 'A'):
             self.scenario_running = False
             return
-
-        send_goal_future = nav_action_client.send_goal_async(goal_msg)
-        while not send_goal_future.done():
-            time.sleep(0.1)
-
-        goal_handle = send_goal_future.result()
-        if not goal_handle.accepted:
-            self.get_logger().error('Navigation goal to A rejected!')
-            self.scenario_running = False
-            return
-
-        result_future = goal_handle.get_result_async()
-        while not result_future.done():
-            time.sleep(0.1)
-
-        result = result_future.result()
-        if result.status != GoalStatus.STATUS_SUCCEEDED:
-            self.get_logger().error('Navigation to A failed!')
-            self.scenario_running = False
-            return
-
-        self.get_logger().info('Navigation to A completed.')
 
         # 3. Pick 마커 탐색 및 ArUco Parking
         marker_msg = Int32()
@@ -256,7 +267,7 @@ class Core(Node):
 
         self.get_logger().info('Pick completed.')
 
-        # 5. 안전 후진
+        # 5. 안전 후진 (40 cm)
         try:
             self.safe_backup()
         except Exception as e:
@@ -265,32 +276,21 @@ class Core(Node):
             self.scenario_running = False
             return
 
-        # 6. C 지점 이동 (Nav2)
-        self.get_logger().info('Sending navigation goal to C.')
-        end_goal = NavigateToPose.Goal()
-        end_goal.pose = self.list_to_pose_stamped(end_pose_list)
-
-        send_end_future = nav_action_client.send_goal_async(end_goal)
-        while not send_end_future.done():
-            time.sleep(0.1)
-
-        end_goal_handle = send_end_future.result()
-        if not end_goal_handle.accepted:
-            self.get_logger().error('Navigation to C rejected!')
+        # 5-2. C 구역 이동 명령 대기 (LLM 입력 대기)
+        self.go_c_event.clear()
+        self.waiting_for_c = True
+        self.get_logger().info('Safe backup done. Waiting for C-zone command from LLM...')
+        while rclpy.ok() and not self.go_c_event.wait(timeout=0.5):
+            pass
+        self.waiting_for_c = False
+        if not rclpy.ok():
             self.scenario_running = False
             return
 
-        end_result_future = end_goal_handle.get_result_async()
-        while not end_result_future.done():
-            time.sleep(0.1)
-
-        end_result = end_result_future.result()
-        if end_result.status != GoalStatus.STATUS_SUCCEEDED:
-            self.get_logger().error('Navigation to C failed!')
+        # 6. C 지점 이동 (Nav2, 자동 재시도)
+        if not self.navigate_to_pose(end_pose_list, 'C'):
             self.scenario_running = False
             return
-
-        self.get_logger().info('Navigation to C completed.')
 
         # 7. Place 마커 탐색 및 ArUco Parking
         goal_marker_msg = Int32()

@@ -12,13 +12,14 @@ OLLAMA_URL = 'http://localhost:11434/api/generate'
 SYSTEM = (
     '너는 로봇 시나리오 선택 명령 파서다. '
     '반드시 JSON 한 개로만 답하라. '
-    '시나리오 1, A 구역, 또는 작업 시작 명령은 room1으로 판단한다. '
-    '출력 형식은 다음과 같다. '
-    '{"scenario": "room1"} '
+    '시나리오 1, A 구역, 물체 잡기, 또는 작업 시작 명령은 room1로 판단한다. '
+    'C 구역, C 지점, 물체 놓기, 또는 다음 구역 이동 명령은 go_c로 판단한다. '
+    '예시1: "A구역으로 가" -> {"scenario": "room1"} '
+    '예시2: "C구역으로 이동해" -> {"scenario": "go_c"} '
     '명령이 불명확하면 {"scenario": null}로 답하라.'
 )
 
-ALLOWED = {'room1'}
+ALLOWED = {'room1', 'go_c'}
 
 
 def start_ollama():
@@ -58,34 +59,58 @@ class LlmCmd(Node):
         self.get_logger().info('llm_cmd ready — Ollama가 떠 있어야 한다')
 
     def on_cmd(self, msg):
+        text = msg.data.strip()
         payload = {
             'model': self.get_parameter('model').value,
-            'prompt': SYSTEM + '\n명령: ' + msg.data,
+            'prompt': SYSTEM + '\n명령: ' + text,
             'format': 'json',
-            'stream': False
+            'stream': False,
+            'keep_alive': '30m',
+            'options': {'temperature': 0.0},
         }
+        scenario = None
         try:
             res = requests.post(OLLAMA_URL, json=payload, timeout=30)
             res.raise_for_status()
             plan = json.loads(res.json()['response'])
+            if isinstance(plan, dict):
+                raw = plan.get('scenario')
+                if isinstance(raw, str):
+                    s = raw.strip().lower()
+                    if s in ('go_c', 'c', 'c구역', 'c_zone', 'room_c', 'place'):
+                        scenario = 'go_c'
+                    elif s in ('room1', 'a', 'a구역', 'a_zone', 'pick', 'scenario1'):
+                        scenario = 'room1'
         except Exception as e:
-            self.get_logger().warn(f'LLM 실패: {e}')
+            print(f'[LLM 오류] {e}')
+
+        if scenario not in ALLOWED:
+            low = text.lower()
+            if any(k in low for k in ('c', '놓', '다음')):
+                scenario = 'go_c'
+            elif any(k in low for k in ('a', 'room1', '1', '시작', '잡')):
+                scenario = 'room1'
+
+        if scenario not in ALLOWED:
+            print(f'[인식 실패] 다시 입력해 주세요: "{text}"')
             return
 
-        if not isinstance(plan, dict):
-            return
+        deadline = time.monotonic() + 10.0
+        while rclpy.ok() and self.pub.get_subscription_count() == 0:
+            if time.monotonic() >= deadline:
+                print('[오류] core 노드가 연결되지 않았습니다.')
+                return
+            time.sleep(0.1)
 
-        scenario = plan.get('scenario')
-        if not isinstance(scenario, str) or scenario not in ALLOWED:
-            self.get_logger().warn(f'Invalid scenario: {plan}')
+        if not rclpy.ok():
             return
 
         self.pub.publish(String(data=scenario))
-        self.get_logger().info(f'Selected scenario: {scenario}')
+        print(f'[전송 완료] "{text}" -> {scenario}')
 
     def terminal_input(self):
         print('\n=== Robot LLM Terminal ===')
-        print('Type your command and press Enter.')
+        print('Type your command and press Enter. (예: A구역으로 가 / C구역으로 이동해)')
         while rclpy.ok():
             try:
                 command = input('Robot > ').strip()
