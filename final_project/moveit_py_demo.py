@@ -297,7 +297,7 @@ class ManipulatorControl(Node):
         self.ctx = ctx
 
         # aruco_parking.py의 추가 전진 거리(0.05 m)와 동기화
-        self.declare_parameter('extra_distance', 0.05)
+        self.declare_parameter('extra_distance', 0.07)
         self.declare_parameter('pick_x_offset', 0.07)
         self.declare_parameter('pick_z_offset', 0.15)
         self.declare_parameter('place_x_offset', 0.07)

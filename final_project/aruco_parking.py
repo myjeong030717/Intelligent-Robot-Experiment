@@ -84,7 +84,7 @@ class ArUcoParking(Node):
         super().__init__('aruco_parking')
 
         # 0.20 m 파킹 정지 후 그리퍼 작업 반경 확보를 위한 추가 이동 거리 [m] 및 속도 [m/s]
-        self.declare_parameter('extra_distance', 0.05)
+        self.declare_parameter('extra_distance', 0.07)
         self.declare_parameter('extra_speed', 0.05)
         self.extra_distance = float(self.get_parameter('extra_distance').value)
         self.extra_speed = float(self.get_parameter('extra_speed').value)
