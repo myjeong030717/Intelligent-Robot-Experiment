@@ -38,6 +38,7 @@ def generate_launch_description():
         ]),
         launch_arguments={
             'marker_size': marker_size,
+            'tracker_enabled': 'false',
         }.items(),
     )
 

@@ -298,9 +298,9 @@ class ManipulatorControl(Node):
 
         # aruco_parking.py의 추가 전진 거리(0.05 m)와 동기화
         self.declare_parameter('extra_distance', 0.07)
-        self.declare_parameter('pick_x_offset', 0.07)
+        self.declare_parameter('pick_x_offset', 0.1)
         self.declare_parameter('pick_z_offset', 0.15)
-        self.declare_parameter('place_x_offset', 0.07)
+        self.declare_parameter('place_x_offset', 0.1)
         self.declare_parameter('place_z_offset', 0.18)
         # 그리퍼 열림/닫힘 목표값 (기존 SRDF close=-0.010 -> -0.015로 더 꽉 닫힘)
         self.declare_parameter('gripper_open_pos', 0.015)

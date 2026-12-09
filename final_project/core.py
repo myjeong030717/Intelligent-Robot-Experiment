@@ -6,7 +6,9 @@ from geometry_msgs.msg import PoseStamped
 from nav2_msgs.action import BackUp, NavigateToPose
 import rclpy
 from rclpy.action import ActionClient
+from rcl_interfaces.srv import SetParameters
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from std_msgs.msg import Bool, Int32, String
 from std_srvs.srv import Trigger
 
@@ -23,6 +25,10 @@ class Core(Node):
         self.initial_pose_client = self.create_client(
             Trigger,
             '/set_initial_pose'
+        )
+        self.aruco_param_client = self.create_client(         # <--- 추가
+            SetParameters,                                    # <--- 추가
+            '/aruco_tracker/set_parameters'                   # <--- 추가
         )
         self.target_marker_pub = self.create_publisher(
             Int32,
@@ -90,6 +96,18 @@ class Core(Node):
 
         thread = threading.Thread(target=target)
         thread.start()
+
+    def set_aruco_tracker(self, enabled: bool):               # <--- 추가
+        if not self.aruco_param_client.wait_for_service(timeout_sec=3.0):  # <--- 추가
+            return                                            # <--- 추가
+        req = SetParameters.Request()                         # <--- 추가
+        req.parameters = [                                    # <--- 추가
+            Parameter('enabled', Parameter.Type.BOOL, enabled).to_parameter_msg()  # <--- 추가
+        ]                                                     # <--- 추가
+        future = self.aruco_param_client.call_async(req)      # <--- 추가
+        deadline = time.monotonic() + 5.0                     # <--- 추가
+        while not future.done() and rclpy.ok() and time.monotonic() < deadline:    # <--- 추가
+            time.sleep(0.05)    
 
     def set_initial_pose(self):
         if not self.initial_pose_client.wait_for_service(timeout_sec=10.0):
@@ -242,6 +260,7 @@ class Core(Node):
             return
 
         # 3. Pick 마커 탐색 및 ArUco Parking
+        self.set_aruco_tracker(True)
         marker_msg = Int32()
         marker_msg.data = target_marker_id
 
@@ -249,9 +268,11 @@ class Core(Node):
         self.target_marker_pub.publish(marker_msg)
 
         if not self.parking_event.wait(timeout=90.0):
+            self.set_aruco_tracker(False)
             self.get_logger().error('Pick parking timeout.')
             self.scenario_running = False
             return
+        self.set_aruco_tracker(False)
 
         # 4. Pick 수행
         pick_msg = String()
@@ -293,6 +314,7 @@ class Core(Node):
             return
 
         # 7. Place 마커 탐색 및 ArUco Parking
+        self.set_aruco_tracker(True)
         goal_marker_msg = Int32()
         goal_marker_msg.data = goal_marker_id
 
@@ -300,9 +322,11 @@ class Core(Node):
         self.target_marker_pub.publish(goal_marker_msg)
 
         if not self.parking_event.wait(timeout=90.0):
+            self.set_aruco_tracker(False)
             self.get_logger().error('Place parking timeout.')
             self.scenario_running = False
             return
+        self.set_aruco_tracker(False)
 
         # 8. Place 수행
         place_msg = String()

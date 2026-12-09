@@ -46,6 +46,8 @@ class ArUcoTracker(Node):
         self.get_logger().info(f'Launch mode is: {launch_mode}')
 
         self.declare_parameter('marker_size', 0.025)
+        self.declare_parameter('enabled', True)
+
         self.marker_size = (
             self.get_parameter('marker_size').get_parameter_value().double_value
         )
@@ -138,6 +140,7 @@ class ArUcoTracker(Node):
         self.destroy_subscription(self.sub_camera_info)
 
     def image_callback(self, img_msg: CompressedImage):
+        if not self.get_parameter('enabled').value: return
         if self.camera_info_msg is None:
             self.get_logger().warn('No camera info', throttle_duration_sec=2.0)
             return
